@@ -1,5 +1,12 @@
 package org.firstinspires.ftc.teamcode.blackbox;
 
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -50,6 +57,25 @@ public final class CsvTelemetryRecorder {
             out.append(sample.toCsvRow(motorCount)).append('\n');
         }
         return out.toString();
+    }
+
+    public void writeTo(Path target) throws IOException {
+        if (target == null) throw new IllegalArgumentException("target path required");
+        Path absolute = target.toAbsolutePath();
+        Path parent = absolute.getParent();
+        if (parent != null) Files.createDirectories(parent);
+        Path temp = absolute.resolveSibling(absolute.getFileName().toString() + ".tmp");
+        try {
+            byte[] payload = toCsv().getBytes(StandardCharsets.UTF_8);
+            Files.write(temp, payload, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE);
+            try {
+                Files.move(temp, absolute, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            } catch (AtomicMoveNotSupportedException e) {
+                Files.move(temp, absolute, StandardCopyOption.REPLACE_EXISTING);
+            }
+        } finally {
+            Files.deleteIfExists(temp);
+        }
     }
 
     public static String sanitizeCell(String raw) {
