@@ -8,7 +8,10 @@ import java.util.Locale;
 
 public final class PostMatchAnalyzer {
     public static final double BROWNOUT_VOLTS = 10.0;
+    public static final double STALL_AMPS = 8.0;
+    public static final double STALL_VELOCITY = 40.0;
     public static final double LOOP_BUDGET_MS = 24.0;
+    public static final long MIN_STALL_MS = 250L;
 
     public static final class Finding {
         public final String code;
@@ -50,7 +53,7 @@ public final class PostMatchAnalyzer {
             for (Finding finding : findings) {
                 out.append(String.format(Locale.US, "[%s] %s %d-%d ms: %s\n", finding.severity, finding.code, finding.startMs, finding.endMs, finding.detail));
             }
-            if (findings.isEmpty()) out.append("No brownout or loop-overrun signatures found.\n");
+            if (findings.isEmpty()) out.append("No brownout, stall or loop-overrun signatures found.\n");
             return out.toString();
         }
     }
@@ -59,16 +62,41 @@ public final class PostMatchAnalyzer {
         List<TelemetrySample> rows = usableRows(input);
         if (rows.isEmpty()) return new Report(0, 0.0, 0.0, 0.0, 0, new ArrayList<Finding>());
         double minVoltage = Double.MAX_VALUE;
+        double maxVoltage = -Double.MAX_VALUE;
         double sumVoltage = 0.0;
         double maxLoopMs = 0.0;
         int overruns = 0;
+        long firstOverrunMs = -1L;
+        long lastOverrunMs = 0L;
         for (TelemetrySample sample : rows) {
             minVoltage = Math.min(minVoltage, sample.voltage);
+            maxVoltage = Math.max(maxVoltage, sample.voltage);
             sumVoltage += sample.voltage;
             maxLoopMs = Math.max(maxLoopMs, sample.loopMs);
-            if (sample.loopMs > LOOP_BUDGET_MS) overruns++;
+            if (sample.loopMs > LOOP_BUDGET_MS) {
+                overruns++;
+                if (firstOverrunMs < 0L) firstOverrunMs = sample.timeMs;
+                lastOverrunMs = sample.timeMs;
+            }
         }
         List<Finding> findings = new ArrayList<>();
+        scanBrownout(rows, findings);
+        if (!hasCode(findings, "BROWNOUT_DIP")) {
+            double sag = maxVoltage - minVoltage;
+            if (sag >= 2.0) {
+                findings.add(new Finding("VOLTAGE_SAG", "warning", rows.get(0).timeMs, rows.get(rows.size() - 1).timeMs,
+                    String.format(Locale.US, "pack voltage fell %.2f V from %.2f V to %.2f V", sag, maxVoltage, minVoltage)));
+            }
+        }
+        if (overruns > 0) {
+            findings.add(new Finding("LOOP_OVERRUN", maxLoopMs > LOOP_BUDGET_MS * 2.0 ? "critical" : "warning", firstOverrunMs, lastOverrunMs,
+                String.format(Locale.US, "%d loops exceeded %.1f ms; worst was %.1f ms", overruns, LOOP_BUDGET_MS, maxLoopMs)));
+        }
+        scanStalls(rows, findings);
+        return new Report(rows.size(), minVoltage, sumVoltage / rows.size(), maxLoopMs, overruns, findings);
+    }
+
+    private static void scanBrownout(List<TelemetrySample> rows, List<Finding> findings) {
         boolean inDip = false;
         long dipStart = 0L;
         long dipEnd = 0L;
@@ -83,13 +111,52 @@ public final class PostMatchAnalyzer {
                 dipEnd = sample.timeMs;
                 dipMin = Math.min(dipMin, sample.voltage);
             } else if (inDip) {
-                findings.add(new Finding("BROWNOUT_DIP", "warning", dipStart, dipEnd, dipDetail(dipMin)));
+                findings.add(new Finding("BROWNOUT_DIP", dipMin <= BROWNOUT_VOLTS * 0.95 ? "critical" : "warning", dipStart, dipEnd, dipDetail(dipMin)));
                 inDip = false;
                 dipMin = Double.MAX_VALUE;
             }
         }
-        if (inDip) findings.add(new Finding("BROWNOUT_DIP", "warning", dipStart, dipEnd, dipDetail(dipMin)));
-        return new Report(rows.size(), minVoltage, sumVoltage / rows.size(), maxLoopMs, overruns, findings);
+        if (inDip) findings.add(new Finding("BROWNOUT_DIP", dipMin <= BROWNOUT_VOLTS * 0.95 ? "critical" : "warning", dipStart, dipEnd, dipDetail(dipMin)));
+    }
+
+    private static void scanStalls(List<TelemetrySample> rows, List<Finding> findings) {
+        int motorCount = 0;
+        for (TelemetrySample sample : rows) motorCount = Math.max(motorCount, sample.currents.length);
+        for (int motor = 0; motor < motorCount; motor++) {
+            boolean inStall = false;
+            long stallStart = 0L;
+            long stallEnd = 0L;
+            double peak = 0.0;
+            double endVelocity = 0.0;
+            for (int i = 0; i <= rows.size(); i++) {
+                TelemetrySample sample = i < rows.size() ? rows.get(i) : null;
+                boolean stalled = sample != null && motor < sample.currents.length && motor < sample.velocities.length
+                    && Double.isFinite(sample.currents[motor]) && Double.isFinite(sample.velocities[motor])
+                    && sample.currents[motor] >= STALL_AMPS && sample.velocities[motor] <= STALL_VELOCITY;
+                if (stalled) {
+                    if (!inStall) {
+                        inStall = true;
+                        stallStart = sample.timeMs;
+                        peak = sample.currents[motor];
+                    }
+                    stallEnd = sample.timeMs;
+                    peak = Math.max(peak, sample.currents[motor]);
+                    endVelocity = sample.velocities[motor];
+                } else if (inStall) {
+                    long duration = stallEnd - stallStart;
+                    if (duration >= MIN_STALL_MS) {
+                        findings.add(new Finding("MOTOR_STALL", peak >= STALL_AMPS * 1.5 ? "critical" : "warning", stallStart, stallEnd,
+                            String.format(Locale.US, "motor %d held at %.0f ticks/s while drawing %.1f A peak for %d ms", motor, endVelocity, peak, duration)));
+                    }
+                    inStall = false;
+                }
+            }
+        }
+    }
+
+    private static boolean hasCode(List<Finding> findings, String code) {
+        for (Finding finding : findings) if (finding.code.equals(code)) return true;
+        return false;
     }
 
     private static List<TelemetrySample> usableRows(List<TelemetrySample> input) {
