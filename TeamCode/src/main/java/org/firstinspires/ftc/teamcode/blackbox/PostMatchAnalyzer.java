@@ -35,32 +35,43 @@ public final class PostMatchAnalyzer {
         public final double avgVoltage;
         public final double maxLoopMs;
         public final int overruns;
+        public final int score;
+        public final String grade;
         public final List<Finding> findings;
+        public final List<String> advice;
 
-        Report(int samples, double minVoltage, double avgVoltage, double maxLoopMs, int overruns, List<Finding> findings) {
+        Report(int samples, double minVoltage, double avgVoltage, double maxLoopMs, int overruns, int score, String grade, List<Finding> findings, List<String> advice) {
             this.samples = samples;
             this.minVoltage = minVoltage;
             this.avgVoltage = avgVoltage;
             this.maxLoopMs = maxLoopMs;
             this.overruns = overruns;
+            this.score = score;
+            this.grade = grade;
             this.findings = Collections.unmodifiableList(new ArrayList<>(findings));
+            this.advice = Collections.unmodifiableList(new ArrayList<>(advice));
         }
 
         public String toText() {
             StringBuilder out = new StringBuilder();
-            out.append(String.format(Locale.US, "Match Black Box: %d valid samples\n", samples));
+            out.append(String.format(Locale.US, "Match Black Box: %d samples, score %d/100 (grade %s)\n", samples, score, grade));
             out.append(String.format(Locale.US, "Voltage min %.2f V, avg %.2f V | loop max %.1f ms, overruns %d\n", minVoltage, avgVoltage, maxLoopMs, overruns));
             for (Finding finding : findings) {
                 out.append(String.format(Locale.US, "[%s] %s %d-%d ms: %s\n", finding.severity, finding.code, finding.startMs, finding.endMs, finding.detail));
             }
             if (findings.isEmpty()) out.append("No brownout, stall or loop-overrun signatures found.\n");
+            for (String tip : advice) out.append("- ").append(tip).append('\n');
             return out.toString();
         }
     }
 
     public Report analyze(List<TelemetrySample> input) {
         List<TelemetrySample> rows = usableRows(input);
-        if (rows.isEmpty()) return new Report(0, 0.0, 0.0, 0.0, 0, new ArrayList<Finding>());
+        if (rows.isEmpty()) {
+            List<String> emptyAdvice = new ArrayList<>();
+            emptyAdvice.add("No valid TelemetrySample rows were recorded.");
+            return new Report(0, 0.0, 0.0, 0.0, 0, 100, "N/A", new ArrayList<Finding>(), emptyAdvice);
+        }
         double minVoltage = Double.MAX_VALUE;
         double maxVoltage = -Double.MAX_VALUE;
         double sumVoltage = 0.0;
@@ -93,7 +104,22 @@ public final class PostMatchAnalyzer {
                 String.format(Locale.US, "%d loops exceeded %.1f ms; worst was %.1f ms", overruns, LOOP_BUDGET_MS, maxLoopMs)));
         }
         scanStalls(rows, findings);
-        return new Report(rows.size(), minVoltage, sumVoltage / rows.size(), maxLoopMs, overruns, findings);
+
+        int penalty = Math.min(45, 30 * countCode(findings, "BROWNOUT_DIP")) + Math.min(30, 12 * countCode(findings, "MOTOR_STALL"));
+        if (overruns > 0) penalty += 15;
+        if (maxLoopMs > LOOP_BUDGET_MS * 2.0) penalty += 10;
+        if (hasCode(findings, "VOLTAGE_SAG")) penalty += 10;
+        int score = Math.max(0, 100 - penalty);
+        String grade = score >= 90 ? "A" : score >= 80 ? "B" : score >= 70 ? "C" : score >= 55 ? "D" : "F";
+
+        List<String> advice = new ArrayList<>();
+        if (hasCode(findings, "BROWNOUT_DIP")) addOnce(advice, "Swap or recharge the battery before the next match and inspect the main power connector.");
+        if (hasCode(findings, "VOLTAGE_SAG")) addOnce(advice, "Voltage sag is high without a full dip; check battery internal resistance and limit high-current bursts.");
+        if (hasCode(findings, "MOTOR_STALL")) addOnce(advice, "Free the stalled mechanism, then lower its current limit or add a power ramp.");
+        if (overruns > 0) addOnce(advice, "Move bulk sensor reads and telemetry updates out of the control loop; cache values between samples.");
+        if (advice.isEmpty()) addOnce(advice, "No brownout, stall or loop-overrun signatures were detected.");
+        if (rows.size() < 5) addOnce(advice, "Recording is very short; collect at least a few seconds of match data for a reliable diagnosis.");
+        return new Report(rows.size(), minVoltage, sumVoltage / rows.size(), maxLoopMs, overruns, score, grade, findings, advice);
     }
 
     private static void scanBrownout(List<TelemetrySample> rows, List<Finding> findings) {
@@ -157,6 +183,16 @@ public final class PostMatchAnalyzer {
     private static boolean hasCode(List<Finding> findings, String code) {
         for (Finding finding : findings) if (finding.code.equals(code)) return true;
         return false;
+    }
+
+    private static int countCode(List<Finding> findings, String code) {
+        int count = 0;
+        for (Finding finding : findings) if (finding.code.equals(code)) count++;
+        return count;
+    }
+
+    private static void addOnce(List<String> advice, String line) {
+        if (!advice.contains(line)) advice.add(line);
     }
 
     private static List<TelemetrySample> usableRows(List<TelemetrySample> input) {
