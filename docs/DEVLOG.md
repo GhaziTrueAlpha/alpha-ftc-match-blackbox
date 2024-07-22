@@ -6,3 +6,6 @@
 ## v0.7.0 — 2023-06-13
 - record Score match health with penalties, grade, advice and text report implementation notes in DEVLOG
 
+## v0.10.0 — 2024-07-22
+- polish Add live recorder telemetry and clamped motor control to OpMode implementation notes in DEVLOG
+
