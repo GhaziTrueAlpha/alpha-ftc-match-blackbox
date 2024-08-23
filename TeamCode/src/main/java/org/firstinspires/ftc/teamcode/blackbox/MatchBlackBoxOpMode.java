@@ -9,12 +9,14 @@ import org.firstinspires.ftc.robotcore.external.navigation.CurrentUnit;
 
 import java.io.File;
 import java.io.IOException;
+import java.util.Locale;
 
 @TeleOp(name = "Match Black Box", group = "Diagnostics")
 public class MatchBlackBoxOpMode extends LinearOpMode {
     private static final String[] MOTOR_NAMES = {"fl", "fr", "bl", "br"};
     private static final int MAX_ROWS = 18000;
     private static final long SAMPLE_PERIOD_MS = 50L;
+    private static final long TELEMETRY_PERIOD_MS = 500L;
 
     @Override
     public void runOpMode() {
@@ -31,20 +33,22 @@ public class MatchBlackBoxOpMode extends LinearOpMode {
                 motors[i] = null;
             }
         }
-        telemetry.addData("Black Box", "Motors found: " + found + "/" + MOTOR_NAMES.length);
-        telemetry.update();
         CsvTelemetryRecorder recorder = new CsvTelemetryRecorder(MOTOR_NAMES.length, MAX_ROWS);
+        telemetry.addData("Black Box", "Motors " + found + "/" + MOTOR_NAMES.length + " | battery " + String.format(Locale.US, "%.2f V", readVoltage()));
+        telemetry.addData("Loop", "Tank drive with sticks; swap in your own control loop and keep recorder.addSample calls.");
+        telemetry.update();
         waitForStart();
         long startNs = System.nanoTime();
         long lastNs = startNs;
         long nextSampleMs = 0L;
+        long lastTelemetryMs = -TELEMETRY_PERIOD_MS;
         while (opModeIsActive()) {
             double left = -gamepad1.left_stick_y;
             double right = -gamepad1.right_stick_y;
-            if (motors[0] != null) motors[0].setPower(left);
-            if (motors[1] != null) motors[1].setPower(right);
-            if (motors[2] != null) motors[2].setPower(left);
-            if (motors[3] != null) motors[3].setPower(right);
+            setPower(motors[0], left);
+            setPower(motors[1], right);
+            setPower(motors[2], left);
+            setPower(motors[3], right);
             long nowNs = System.nanoTime();
             double loopMs = (nowNs - lastNs) / 1000000.0;
             lastNs = nowNs;
@@ -63,17 +67,21 @@ public class MatchBlackBoxOpMode extends LinearOpMode {
                 recorder.addSample(new TelemetrySample(tMs, readVoltage(), loopMs, "teleop", currents, velocities));
                 nextSampleMs = tMs + SAMPLE_PERIOD_MS;
             }
+            if (tMs - lastTelemetryMs >= TELEMETRY_PERIOD_MS) {
+                lastTelemetryMs = tMs;
+                telemetry.addData("Black Box", "samples " + recorder.rowCount() + (recorder.isTruncated() ? " (cap reached)" : "")
+                    + " | " + String.format(Locale.US, "%.2f V", readVoltage()));
+                telemetry.update();
+            }
             idle();
         }
-        for (DcMotorEx motor : motors) {
-            if (motor != null) motor.setPower(0.0);
-        }
+        for (DcMotorEx motor : motors) setPower(motor, 0.0);
         File dir = new File(hardwareMap.appContext.getFilesDir(), "blackbox");
         File target = new File(dir, "match-" + System.currentTimeMillis() + ".csv");
         String saved;
         try {
             recorder.writeTo(target.toPath());
-            saved = target.getAbsolutePath();
+            saved = target.getAbsolutePath() + " (" + recorder.rowCount() + " rows)";
         } catch (IOException | RuntimeException e) {
             saved = "save failed: " + e.getMessage();
         }
@@ -85,8 +93,19 @@ public class MatchBlackBoxOpMode extends LinearOpMode {
         sleep(2500);
     }
 
+    private void setPower(DcMotorEx motor, double power) {
+        if (motor == null) return;
+        try {
+            motor.setPower(Math.max(-1.0, Math.min(1.0, power)));
+        } catch (RuntimeException ignored) {
+        }
+    }
+
     private double readVoltage() {
-        for (VoltageSensor sensor : hardwareMap.voltageSensor) return sensor.getVoltage();
+        try {
+            for (VoltageSensor sensor : hardwareMap.voltageSensor) return sensor.getVoltage();
+        } catch (RuntimeException ignored) {
+        }
         return 12.0;
     }
 }
