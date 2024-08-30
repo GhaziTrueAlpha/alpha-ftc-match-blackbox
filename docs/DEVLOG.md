@@ -9,3 +9,6 @@
 ## v0.10.0 — 2024-07-22
 - polish Add live recorder telemetry and clamped motor control to OpMode implementation notes in DEVLOG
 
+## v0.12.0 — 2024-08-30
+- review Add first self-test for CSV rows, retention cap and fault report implementation notes in DEVLOG
+
