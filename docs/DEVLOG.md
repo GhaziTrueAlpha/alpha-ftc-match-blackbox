@@ -12,3 +12,6 @@
 ## v0.12.0 — 2024-08-30
 - review Add first self-test for CSV rows, retention cap and fault report implementation notes in DEVLOG
 
+## v0.14.0 — 2026-09-18
+- polish Harden analyzer inputs with configurable validated thresholds and short-run advice implementation...
+
