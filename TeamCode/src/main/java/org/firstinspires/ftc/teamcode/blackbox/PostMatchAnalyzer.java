@@ -7,11 +7,32 @@ import java.util.List;
 import java.util.Locale;
 
 public final class PostMatchAnalyzer {
-    public static final double BROWNOUT_VOLTS = 10.0;
-    public static final double STALL_AMPS = 8.0;
-    public static final double STALL_VELOCITY = 40.0;
-    public static final double LOOP_BUDGET_MS = 24.0;
-    public static final long MIN_STALL_MS = 250L;
+    public static final double DEFAULT_BROWNOUT_VOLTS = 10.0;
+    public static final double DEFAULT_STALL_AMPS = 8.0;
+    public static final double DEFAULT_STALL_VELOCITY = 40.0;
+    public static final double DEFAULT_LOOP_BUDGET_MS = 24.0;
+    public static final long DEFAULT_MIN_STALL_MS = 250L;
+
+    private final double brownoutVolts;
+    private final double stallAmps;
+    private final double stallVelocity;
+    private final double loopBudgetMs;
+    private final long minStallMs;
+
+    public PostMatchAnalyzer() {
+        this(DEFAULT_BROWNOUT_VOLTS, DEFAULT_STALL_AMPS, DEFAULT_STALL_VELOCITY, DEFAULT_LOOP_BUDGET_MS, DEFAULT_MIN_STALL_MS);
+    }
+
+    public PostMatchAnalyzer(double brownoutVolts, double stallAmps, double stallVelocity, double loopBudgetMs, long minStallMs) {
+        if (!(brownoutVolts > 0.0) || !(stallAmps > 0.0) || !(stallVelocity >= 0.0) || !(loopBudgetMs > 0.0) || minStallMs <= 0L) {
+            throw new IllegalArgumentException("analyzer thresholds must be positive");
+        }
+        this.brownoutVolts = brownoutVolts;
+        this.stallAmps = stallAmps;
+        this.stallVelocity = stallVelocity;
+        this.loopBudgetMs = loopBudgetMs;
+        this.minStallMs = minStallMs;
+    }
 
     public static final class Finding {
         public final String code;
@@ -84,7 +105,7 @@ public final class PostMatchAnalyzer {
             maxVoltage = Math.max(maxVoltage, sample.voltage);
             sumVoltage += sample.voltage;
             maxLoopMs = Math.max(maxLoopMs, sample.loopMs);
-            if (sample.loopMs > LOOP_BUDGET_MS) {
+            if (sample.loopMs > loopBudgetMs) {
                 overruns++;
                 if (firstOverrunMs < 0L) firstOverrunMs = sample.timeMs;
                 lastOverrunMs = sample.timeMs;
@@ -100,14 +121,14 @@ public final class PostMatchAnalyzer {
             }
         }
         if (overruns > 0) {
-            findings.add(new Finding("LOOP_OVERRUN", maxLoopMs > LOOP_BUDGET_MS * 2.0 ? "critical" : "warning", firstOverrunMs, lastOverrunMs,
-                String.format(Locale.US, "%d loops exceeded %.1f ms; worst was %.1f ms", overruns, LOOP_BUDGET_MS, maxLoopMs)));
+            findings.add(new Finding("LOOP_OVERRUN", maxLoopMs > loopBudgetMs * 2.0 ? "critical" : "warning", firstOverrunMs, lastOverrunMs,
+                String.format(Locale.US, "%d loops exceeded %.1f ms; worst was %.1f ms", overruns, loopBudgetMs, maxLoopMs)));
         }
         scanStalls(rows, findings);
 
         int penalty = Math.min(45, 30 * countCode(findings, "BROWNOUT_DIP")) + Math.min(30, 12 * countCode(findings, "MOTOR_STALL"));
         if (overruns > 0) penalty += 15;
-        if (maxLoopMs > LOOP_BUDGET_MS * 2.0) penalty += 10;
+        if (maxLoopMs > loopBudgetMs * 2.0) penalty += 10;
         if (hasCode(findings, "VOLTAGE_SAG")) penalty += 10;
         int score = Math.max(0, 100 - penalty);
         String grade = score >= 90 ? "A" : score >= 80 ? "B" : score >= 70 ? "C" : score >= 55 ? "D" : "F";
@@ -122,13 +143,13 @@ public final class PostMatchAnalyzer {
         return new Report(rows.size(), minVoltage, sumVoltage / rows.size(), maxLoopMs, overruns, score, grade, findings, advice);
     }
 
-    private static void scanBrownout(List<TelemetrySample> rows, List<Finding> findings) {
+    private void scanBrownout(List<TelemetrySample> rows, List<Finding> findings) {
         boolean inDip = false;
         long dipStart = 0L;
         long dipEnd = 0L;
         double dipMin = Double.MAX_VALUE;
         for (TelemetrySample sample : rows) {
-            if (sample.voltage <= BROWNOUT_VOLTS) {
+            if (sample.voltage <= brownoutVolts) {
                 if (!inDip) {
                     inDip = true;
                     dipStart = sample.timeMs;
@@ -137,15 +158,15 @@ public final class PostMatchAnalyzer {
                 dipEnd = sample.timeMs;
                 dipMin = Math.min(dipMin, sample.voltage);
             } else if (inDip) {
-                findings.add(new Finding("BROWNOUT_DIP", dipMin <= BROWNOUT_VOLTS * 0.95 ? "critical" : "warning", dipStart, dipEnd, dipDetail(dipMin)));
+                findings.add(new Finding("BROWNOUT_DIP", dipMin <= brownoutVolts * 0.95 ? "critical" : "warning", dipStart, dipEnd, dipDetail(dipMin)));
                 inDip = false;
                 dipMin = Double.MAX_VALUE;
             }
         }
-        if (inDip) findings.add(new Finding("BROWNOUT_DIP", dipMin <= BROWNOUT_VOLTS * 0.95 ? "critical" : "warning", dipStart, dipEnd, dipDetail(dipMin)));
+        if (inDip) findings.add(new Finding("BROWNOUT_DIP", dipMin <= brownoutVolts * 0.95 ? "critical" : "warning", dipStart, dipEnd, dipDetail(dipMin)));
     }
 
-    private static void scanStalls(List<TelemetrySample> rows, List<Finding> findings) {
+    private void scanStalls(List<TelemetrySample> rows, List<Finding> findings) {
         int motorCount = 0;
         for (TelemetrySample sample : rows) motorCount = Math.max(motorCount, sample.currents.length);
         for (int motor = 0; motor < motorCount; motor++) {
@@ -158,7 +179,7 @@ public final class PostMatchAnalyzer {
                 TelemetrySample sample = i < rows.size() ? rows.get(i) : null;
                 boolean stalled = sample != null && motor < sample.currents.length && motor < sample.velocities.length
                     && Double.isFinite(sample.currents[motor]) && Double.isFinite(sample.velocities[motor])
-                    && sample.currents[motor] >= STALL_AMPS && sample.velocities[motor] <= STALL_VELOCITY;
+                    && sample.currents[motor] >= stallAmps && sample.velocities[motor] <= stallVelocity;
                 if (stalled) {
                     if (!inStall) {
                         inStall = true;
@@ -170,8 +191,8 @@ public final class PostMatchAnalyzer {
                     endVelocity = sample.velocities[motor];
                 } else if (inStall) {
                     long duration = stallEnd - stallStart;
-                    if (duration >= MIN_STALL_MS) {
-                        findings.add(new Finding("MOTOR_STALL", peak >= STALL_AMPS * 1.5 ? "critical" : "warning", stallStart, stallEnd,
+                    if (duration >= minStallMs) {
+                        findings.add(new Finding("MOTOR_STALL", peak >= stallAmps * 1.5 ? "critical" : "warning", stallStart, stallEnd,
                             String.format(Locale.US, "motor %d held at %.0f ticks/s while drawing %.1f A peak for %d ms", motor, endVelocity, peak, duration)));
                     }
                     inStall = false;
@@ -211,7 +232,7 @@ public final class PostMatchAnalyzer {
         return rows;
     }
 
-    private static String dipDetail(double minVolts) {
-        return String.format(Locale.US, "voltage dipped to %.2f V (floor %.1f V)", minVolts, BROWNOUT_VOLTS);
+    private String dipDetail(double minVolts) {
+        return String.format(Locale.US, "voltage dipped to %.2f V (floor %.1f V)", minVolts, brownoutVolts);
     }
 }
