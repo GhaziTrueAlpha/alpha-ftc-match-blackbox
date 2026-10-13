@@ -15,3 +15,6 @@
 ## v0.14.0 — 2026-09-18
 - polish Harden analyzer inputs with configurable validated thresholds and short-run advice implementation...
 
+## v0.16.0 — 2026-10-13
+- document Expand self-test with unordered input, sag, split dips and threshold validation implementation...
+
