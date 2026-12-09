@@ -46,6 +46,7 @@ public final class BlackBoxSelfTest {
         String csv = recorder.toCsv();
         check(csv.startsWith("time_ms,voltage,loop_ms,mode,current_0,velocity_0\n"), "header matches motor count");
         check(csv.contains("50,12.3400,6.2500,teleop,1.5000,220.0000\n"), "row formatted");
+        check(CsvTelemetryRecorder.sanitizeCell("=SUM(A1,B1)").equals("\"'=SUM(A1,B1)\""), "formula and comma escaped");
         check(CsvTelemetryRecorder.sanitizeCell("line1\nline2").equals("line1 line2"), "newlines flattened");
         check(CsvTelemetryRecorder.sanitizeCell("say \"hi\"").equals("\"say \"\"hi\"\"\""), "quotes doubled");
 
@@ -54,6 +55,7 @@ public final class BlackBoxSelfTest {
             Path target = dir.resolve("nested/match.csv");
             recorder.writeTo(target);
             check(new String(Files.readAllBytes(target), StandardCharsets.UTF_8).equals(csv), "atomic write content matches");
+            check(Files.list(dir.resolve("nested")).count() == 1, "no temp files left behind");
             recorder.clear();
             check(recorder.rowCount() == 0 && !recorder.isTruncated(), "clear resets cap");
         } finally {

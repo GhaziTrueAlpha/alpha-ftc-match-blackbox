@@ -62,6 +62,8 @@ public class MatchBlackBoxOpMode extends LinearOpMode {
                         currents[i] = motors[i].getCurrent(CurrentUnit.AMPS);
                         velocities[i] = motors[i].getVelocity();
                     } catch (RuntimeException ignored) {
+                        currents[i] = 0.0;
+                        velocities[i] = 0.0;
                     }
                 }
                 recorder.addSample(new TelemetrySample(tMs, readVoltage(), loopMs, "teleop", currents, velocities));
@@ -76,21 +78,36 @@ public class MatchBlackBoxOpMode extends LinearOpMode {
             idle();
         }
         for (DcMotorEx motor : motors) setPower(motor, 0.0);
-        File dir = new File(hardwareMap.appContext.getFilesDir(), "blackbox");
-        File target = new File(dir, "match-" + System.currentTimeMillis() + ".csv");
-        String saved;
-        try {
-            recorder.writeTo(target.toPath());
-            saved = target.getAbsolutePath() + " (" + recorder.rowCount() + " rows)";
-        } catch (IOException | RuntimeException e) {
-            saved = "save failed: " + e.getMessage();
-        }
         PostMatchAnalyzer.Report report = new PostMatchAnalyzer().analyze(recorder.samples());
+        String saved = save(recorder);
         telemetry.clearAll();
         telemetry.addData("Black Box CSV", saved);
         for (String line : report.toText().split("\n")) telemetry.addLine(line);
         telemetry.update();
         sleep(2500);
+    }
+
+    private String save(CsvTelemetryRecorder recorder) {
+        File base;
+        try {
+            base = hardwareMap.appContext != null ? hardwareMap.appContext.getFilesDir() : new File(System.getProperty("java.io.tmpdir", "."));
+        } catch (RuntimeException e) {
+            base = new File(System.getProperty("java.io.tmpdir", "."));
+        }
+        File dir = new File(base, "blackbox");
+        long stamp = System.currentTimeMillis();
+        String[] names = {"match-" + stamp + ".csv", "match-" + stamp + "-retry.csv"};
+        String lastError = "unknown error";
+        for (String name : names) {
+            File target = new File(dir, name);
+            try {
+                recorder.writeTo(target.toPath());
+                return target.getAbsolutePath() + " (" + recorder.rowCount() + " rows" + (recorder.isTruncated() ? ", capped" : "") + ")";
+            } catch (IOException | RuntimeException e) {
+                lastError = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+            }
+        }
+        return "save failed: " + lastError;
     }
 
     private void setPower(DcMotorEx motor, double power) {
@@ -103,7 +120,10 @@ public class MatchBlackBoxOpMode extends LinearOpMode {
 
     private double readVoltage() {
         try {
-            for (VoltageSensor sensor : hardwareMap.voltageSensor) return sensor.getVoltage();
+            for (VoltageSensor sensor : hardwareMap.voltageSensor) {
+                double volts = sensor.getVoltage();
+                if (Double.isFinite(volts) && volts > 0.0) return volts;
+            }
         } catch (RuntimeException ignored) {
         }
         return 12.0;

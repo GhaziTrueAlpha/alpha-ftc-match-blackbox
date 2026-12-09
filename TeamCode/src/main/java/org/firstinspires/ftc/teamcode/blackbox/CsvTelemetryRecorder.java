@@ -64,10 +64,10 @@ public final class CsvTelemetryRecorder {
         Path absolute = target.toAbsolutePath();
         Path parent = absolute.getParent();
         if (parent != null) Files.createDirectories(parent);
-        Path temp = absolute.resolveSibling(absolute.getFileName().toString() + ".tmp");
+        Path temp = absolute.resolveSibling(absolute.getFileName().toString() + ".tmp-" + Long.toHexString(System.nanoTime()));
         try {
             byte[] payload = toCsv().getBytes(StandardCharsets.UTF_8);
-            Files.write(temp, payload, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE);
+            Files.write(temp, payload, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
             try {
                 Files.move(temp, absolute, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
             } catch (AtomicMoveNotSupportedException e) {
@@ -86,6 +86,9 @@ public final class CsvTelemetryRecorder {
             cleaned.append(c < 0x20 ? ' ' : c);
         }
         String out = cleaned.toString();
+        if (!out.isEmpty() && "=+-@".indexOf(out.charAt(0)) >= 0) {
+            out = "'" + out;
+        }
         if (out.indexOf(',') >= 0 || out.indexOf('"') >= 0) {
             out = "\"" + out.replace("\"", "\"\"") + "\"";
         }
